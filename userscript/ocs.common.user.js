@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name       				OCS 网课助手
-// @version    				5.4.2
+// @version    				5.4.4
 // @description				OCS(online-course-script) 网课助手，官网 https://docs.ocsjs.com ，专注于帮助大学生从网课中释放出来 让自己的时间把握在自己的手中，拥有人性化的操作页面，流畅的步骤提示，支持  【超星学习通】 【知到智慧树】 【职教云】 【智慧职教】 【中国大学MOOC】 【雨课堂】 等网课的学习，作业。具体的功能请查看脚本悬浮窗中的教程页面。
 // @author     				enncy
 // @license    				MIT
@@ -4506,7 +4506,7 @@ var __publicField = (obj, key, value) => {
     extraPrompt: "",
     // 多轮复核：单轮答不对多半是「盲区 / 口径 / 否定词看漏」，多问几个角度能救回一部分
     ensemble: {
-      enabled: false,
+      enabled: true,
       preset: "balanced",
       rounds: 3,
       verify: true,
@@ -4514,6 +4514,12 @@ var __publicField = (obj, key, value) => {
       budgetSeconds: 60,
       imageRounds: 1,
       lowConfidence: "best"
+    },
+    // 试题记录：答题时把题干 / 选项 / 最终答案存到本机，答完导出 JSON
+    record: {
+      enabled: false,
+      autoDownload: true,
+      includeReason: true
     }
   };
   /**
@@ -4574,15 +4580,28 @@ var __publicField = (obj, key, value) => {
     const presetName = AI_ENSEMBLE_PRESETS[raw.preset] ? raw.preset : raw.preset === "custom" ? "custom" : "balanced";
     const preset = AI_ENSEMBLE_PRESETS[raw.preset] || AI_ENSEMBLE_PRESETS.balanced;
     const boolWith = (v, d) => (v === undefined || v === null ? d : Boolean(v));
+    const enabled = boolWith(raw.enabled, true);
+    // 多轮复核至少要 2 轮才有意义：勾了开关但轮数还是 1 时兜底成 2
+    const rounds = Math.max(enabled ? 2 : 1, clampNumber(raw.rounds, preset.rounds, 1, 5));
     return {
-      enabled: boolWith(raw.enabled, false),
+      enabled,
       preset: presetName,
-      rounds: clampNumber(raw.rounds, preset.rounds, 1, 5),
+      rounds,
       verify: boolWith(raw.verify, preset.verify),
       falsify: boolWith(raw.falsify, preset.falsify),
       budgetSeconds: clampNumber(raw.budgetSeconds, preset.budgetSeconds, 15, 300),
       imageRounds: clampNumber(raw.imageRounds, 1, 1, 3),
       lowConfidence: raw.lowConfidence === "hold" ? "hold" : "best"
+    };
+  }
+  /** 试题记录配置：缺字段补默认，脏数据不会把记录流程带崩 */
+  function normalizeRecordConfig(value) {
+    const raw = value && typeof value === "object" ? value : {};
+    const boolWith = (v, d) => (v === undefined || v === null ? d : Boolean(v));
+    return {
+      enabled: boolWith(raw.enabled, false),
+      autoDownload: boolWith(raw.autoDownload, true),
+      includeReason: boolWith(raw.includeReason, true)
     };
   }
   function createDefaultAiAnswererConfig() {
@@ -4607,6 +4626,7 @@ var __publicField = (obj, key, value) => {
     config.extraPrompt = String(config.extraPrompt || "");
     config.enabled = Boolean(config.enabled);
     config.ensemble = normalizeEnsembleConfig(config.ensemble);
+    config.record = normalizeRecordConfig(config.record);
     return config;
   }
   function isLocalAiEndpoint(url) {
@@ -5610,6 +5630,11 @@ var __publicField = (obj, key, value) => {
     ensembleVerify.onchange = refreshEnsembleHint;
     ensembleFalsify.onchange = refreshEnsembleHint;
     refreshEnsembleHint();
+    /* ---- 试题记录控件 ---- */
+    const recCfg = normalizeRecordConfig(cfg.record);
+    const recordEnabled = lib.h("input", { type: "checkbox", checked: !!recCfg.enabled, style: { marginRight: "6px" } });
+    const recordAuto = lib.h("input", { type: "checkbox", checked: !!recCfg.autoDownload, style: { marginRight: "4px" } });
+    const recordReason = lib.h("input", { type: "checkbox", checked: !!recCfg.includeReason, style: { marginRight: "4px" } });
     const systemPromptInput = createAiAnswererTextarea({ placeholder: "系统提示词" });
     systemPromptInput.value = cfg.systemPrompt || AI_ANSWERER_DEFAULT_SYSTEM_PROMPT;
     systemPromptInput.style.minHeight = "118px";
@@ -5646,12 +5671,17 @@ var __publicField = (obj, key, value) => {
       ensemble: {
         enabled: ensembleEnabled.checked,
         preset: ensemblePreset.value,
-        rounds: Math.max(1, Math.min(5, Number(ensembleRounds.value) || 3)),
+        rounds: Math.max(ensembleEnabled.checked ? 2 : 1, Math.min(5, Number(ensembleRounds.value) || 3)),
         verify: ensembleVerify.checked,
         falsify: ensembleFalsify.checked,
         budgetSeconds: (AI_ENSEMBLE_PRESETS[ensemblePreset.value] || cfg.ensemble || {}).budgetSeconds || 60,
         imageRounds: (cfg.ensemble && cfg.ensemble.imageRounds) || 1,
         lowConfidence: ensembleLow.value
+      },
+      record: {
+        enabled: recordEnabled.checked,
+        autoDownload: recordAuto.checked,
+        includeReason: recordReason.checked
       }
     });
     const validateDraft = (draft) => {
@@ -5742,6 +5772,16 @@ var __publicField = (obj, key, value) => {
           ensembleLow
         ]),
         ensembleHint,
+        lib.h("div", { className: "separator secondary", style: { margin: "14px 0px 10px" } }, "试题记录（导出错题本）"),
+        lib.h("div", { style: { display: "flex", alignItems: "center", marginBottom: "8px", fontSize: "13px" } }, [
+          recordEnabled,
+          lib.h("span", "记录每道题的题干、选项和最终答案")
+        ]),
+        lib.h("div", { style: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", fontSize: "12px", color: "#606266" } }, [
+          lib.h("label", { style: { display: "flex", alignItems: "center", cursor: "pointer" } }, [recordAuto, "答完自动导出 JSON"]),
+          lib.h("label", { style: { display: "flex", alignItems: "center", cursor: "pointer" } }, [recordReason, "记录作答理由"]),
+          lib.h("span", { style: { color: "#909399" } }, "本机已有 " + QuestionRecorder.count() + " 条")
+        ]),
         createAiAnswererFormField("系统提示词", systemPromptInput, "控制作答格式，一般无需修改"),
         createAiAnswererFormField("附加要求（可选）", extraPromptInput, "会追加到系统提示词后"),
         status
@@ -5787,6 +5827,427 @@ var __publicField = (obj, key, value) => {
     });
     return modal;
   }
+  /* ==================== 试题记录（record） ====================
+   * 答题的时候顺手把题干、选项、AI 给出的答案存进本机，
+   * 一批题答完自动导出一份 JSON，可以当错题本，也可以喂给
+   * scripts/ensemble-bench.js 当评测题库。
+   *
+   * 存的是「最终要填进页面的那个值」，跟页面上真正填进去的一致，
+   * 不是模型原文 —— 否则导出后拿去做评测会和实际作答对不上。
+   */
+  const QUESTION_RECORD_STORE_KEY = "ocs_question_records_v1";
+  const QUESTION_RECORD_LIMIT = 3000;
+
+  /** 记录用的稳定 id：题型 + 题干 + 选项，同一道题重复出现只留一条 */
+  function questionRecordId(env) {
+    const text =
+      String(env.type || "") + "|" +
+      String(env.title || "").replace(/\s+/g, " ").trim() + "|" +
+      String(env.options || "").replace(/\s+/g, " ").trim();
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) {
+      h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+    }
+    return "q" + (h >>> 0).toString(36);
+  }
+
+  function recordTimeTag(date) {
+    const d = date || new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return (
+      d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds())
+    );
+  }
+
+  /** 把答案还原成「B. 北京」这种人能读的样子，多选会拼成「A. 甲 / C. 丙」 */
+  function questionRecordAnswerText(answer, options) {
+    const raw = String(answer || "").trim();
+    if (!raw) {
+      return "";
+    }
+    const parsed = [];
+    for (const line of String(options || "").split("\n")) {
+      const m = line.trim().match(/^([A-Za-z])[\s.、．)）:：]+(.*)$/);
+      if (m) {
+        parsed.push({ label: m[1].toUpperCase(), text: m[2].trim(), line: line.trim() });
+      }
+    }
+    if (!parsed.length) {
+      return raw;
+    }
+    const exact = parsed.find((p) => p.line === raw || p.text === raw);
+    if (exact) {
+      return exact.line;
+    }
+    const letters = raw.replace(/[^A-Za-z]/g, "").toUpperCase();
+    // 单选：答案是 "C" 这种单个字母，直接找对应选项
+    const single = parsed.find((p) => p.label === letters);
+    if (single && letters.length === 1) {
+      return single.line;
+    }
+    if (letters.length > 1 && /^[A-Z]+$/.test(letters)) {
+      const hits = parsed.filter((p) => letters.includes(p.label));
+      if (hits.length === letters.length) {
+        return hits.map((h) => h.line).join(" / ");
+      }
+    }
+    return raw;
+  }
+
+  /** 浏览器里生成文件：Blob + a[download]，不依赖任何 GM 权限 */
+  function downloadTextFile(filename, text, mime) {
+    const blob = new Blob([text], { type: mime || "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    (document.body || document.documentElement).appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try {
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (e) {
+      }
+    }, 2000);
+  }
+
+  const QuestionRecorder = {
+    _list: null,
+    _batch: null,
+    _timer: null,
+    limit: QUESTION_RECORD_LIMIT,
+
+    config() {
+      return normalizeRecordConfig(getAiAnswererConfig().record);
+    },
+    enabled() {
+      return this.config().enabled;
+    },
+    read() {
+      if (this._list) {
+        return this._list;
+      }
+      let list = [];
+      try {
+        const raw = localStorage.getItem(QUESTION_RECORD_STORE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          list = parsed;
+        }
+      } catch (e) {
+        list = [];
+      }
+      this._list = list;
+      return list;
+    },
+    /** 写入 localStorage；超出配额时砍掉一半旧的再试一次，别让记录把答题搞崩 */
+    persist(list) {
+      this._list = list;
+      try {
+        localStorage.setItem(QUESTION_RECORD_STORE_KEY, JSON.stringify(list));
+        return true;
+      } catch (e) {
+        const trimmed = list.slice(-Math.floor(this.limit / 2));
+        try {
+          localStorage.setItem(QUESTION_RECORD_STORE_KEY, JSON.stringify(trimmed));
+          this._list = trimmed;
+        } catch (e2) {
+        }
+        return false;
+      }
+    },
+    all() {
+      return this.read().slice();
+    },
+    count() {
+      return this.read().length;
+    },
+    add(item) {
+      const list = this.read();
+      const index = list.findIndex((x) => x.id === item.id);
+      if (index >= 0) {
+        const old = list[index];
+        list[index] = Object.assign({}, old, item, {
+          firstSeen: old.firstSeen || old.time,
+          times: (old.times || 1) + 1
+        });
+        // 已存在的题挪到末尾，导出的顺序就是最近作答顺序
+        const [moved] = list.splice(index, 1);
+        list.push(moved);
+      } else {
+        list.push(Object.assign({ firstSeen: item.time, times: 1 }, item));
+        if (list.length > this.limit) {
+          list.splice(0, list.length - this.limit);
+        }
+      }
+      this.persist(list);
+      if (this._batch) {
+        this._batch.count += 1;
+      }
+      return list.length;
+    },
+    clear() {
+      this._batch = null;
+      if (this._timer) {
+        clearTimeout(this._timer);
+        this._timer = null;
+      }
+      this.persist([]);
+    },
+    /** 一次答题开始：清掉上一批的自动导出计时器，避免连着导两份 */
+    beginBatch() {
+      if (!this.enabled()) {
+        return;
+      }
+      if (this._timer) {
+        clearTimeout(this._timer);
+        this._timer = null;
+      }
+      if (!this._batch) {
+        this._batch = { startAt: Date.now(), count: 0 };
+      }
+    },
+    /** 一批题答完：有新增且开了自动导出就落一份 JSON */
+    endBatch() {
+      const batch = this._batch;
+      this._batch = null;
+      if (!batch || !batch.count) {
+        return;
+      }
+      if (!this.config().autoDownload) {
+        logAi("[试题记录] 本批新增 " + batch.count + " 题，已保存（未开启自动导出）");
+        return;
+      }
+      // 同一套卷子往往会连着调好几次 doWork，延迟合并，只导最后一份
+      if (this._timer) {
+        clearTimeout(this._timer);
+      }
+      this._timer = setTimeout(() => {
+        this._timer = null;
+        try {
+          this.download();
+          lib.$message.success({
+            content: "📄 试题记录已导出（共 " + this.count() + " 题），浏览器可能提示是否保留文件。",
+            duration: 6
+          });
+        } catch (e) {
+          logAi("[试题记录] 自动导出失败：" + (e == null ? void 0 : e.message), "error");
+        }
+      }, 2500);
+    },
+    buildExport() {
+      const list = this.all();
+      const byType = {};
+      for (const r of list) {
+        const name = r.typeName || r.type || "未知";
+        byType[name] = (byType[name] || 0) + 1;
+      }
+      let version = "";
+      try {
+        version = (lib.$gm && lib.$gm.GM_info && lib.$gm.GM_info.script && lib.$gm.GM_info.script.version) || "";
+      } catch (e) {
+      }
+      return {
+        app: "OCS 网课助手",
+        version,
+        exportedAt: new Date().toISOString(),
+        site: location.hostname,
+        page: document.title,
+        count: list.length,
+        byType,
+        records: list
+      };
+    },
+    download() {
+      const data = this.buildExport();
+      const name = "试题记录-" + (data.site || "page") + "-" + recordTimeTag() + ".json";
+      downloadTextFile(name, JSON.stringify(data, null, 2));
+      return data;
+    },
+    /** 导成 ensemble-bench 能直接吃的 JSONL，一行一题 */
+    downloadJsonl() {
+      const list = this.all();
+      const lines = list.map((r) =>
+        JSON.stringify({
+          type: r.type,
+          title: r.title,
+          options: r.options || "",
+          answer: r.answer,
+          note: "AI 作答，用作评测前请核对"
+        })
+      );
+      downloadTextFile("试题题库-" + recordTimeTag() + ".jsonl", lines.join("\n") + "\n", "application/x-ndjson;charset=utf-8");
+      return lines.length;
+    },
+    /** 把一次成功的搜题结果记下来 */
+    capture(env, info, cfg, costMs) {
+      if (!this.enabled()) {
+        return;
+      }
+      const first = info.results && info.results[0];
+      if (!first || !first.answer) {
+        return;
+      }
+      const extra = first.extra_data || {};
+      const recCfg = this.config();
+      this.add({
+        id: questionRecordId(env),
+        time: new Date().toISOString(),
+        type: env.type || "unknown",
+        typeName: AI_ANSWERER_QUESTION_TYPES[env.type] || env.type || "未知",
+        title: String(env.title || ""),
+        options: String(env.options || ""),
+        answer: String(first.answer || ""),
+        answerText: questionRecordAnswerText(first.answer, env.options),
+        source: extra.from || info.name || "",
+        model: cfg.model || "",
+        mode: extra.rounds ? "ensemble" : "single",
+        rounds: extra.rounds || 1,
+        votes: extra.votes || "",
+        agreement: extra.agreement === undefined ? null : extra.agreement,
+        verified: Boolean(extra.verified),
+        requests: extra.requests || 1,
+        reason: recCfg.includeReason ? String(extra.reason || "").slice(0, 500) : "",
+        costMs: Number(costMs) || 0,
+        imageCount: Array.isArray(env.images) ? env.images.length : 0,
+        url: location.href,
+        site: location.hostname,
+        pageTitle: document.title
+      });
+    }
+  };
+
+  /** 试题记录管理弹窗：开关、统计、导出、清空 */
+  function openQuestionRecordModal(onChange) {
+    const cfg = getAiAnswererConfig();
+    const rec = normalizeRecordConfig(cfg.record);
+    const list = QuestionRecorder.all();
+    const byType = {};
+    for (const r of list) {
+      const name = r.typeName || r.type || "未知";
+      byType[name] = (byType[name] || 0) + 1;
+    }
+    const typeText = Object.keys(byType).length
+      ? Object.keys(byType).map((k) => k + " " + byType[k] + " 题").join(" · ")
+      : "还没有记录";
+
+    const enabledBox = lib.h("input", { type: "checkbox", checked: rec.enabled, style: { marginRight: "6px" } });
+    const autoBox = lib.h("input", { type: "checkbox", checked: rec.autoDownload, style: { marginRight: "6px" } });
+    const reasonBox = lib.h("input", { type: "checkbox", checked: rec.includeReason, style: { marginRight: "6px" } });
+
+    const saveRecordConfig = () => {
+      const next = Object.assign({}, getAiAnswererConfig(), {
+        record: {
+          enabled: enabledBox.checked,
+          autoDownload: autoBox.checked,
+          includeReason: reasonBox.checked
+        }
+      });
+      CommonProject.scripts.settings.cfg.aiAnswerer = next;
+      onChange == null ? void 0 : onChange();
+    };
+    [enabledBox, autoBox, reasonBox].forEach((box) => {
+      box.onchange = saveRecordConfig;
+    });
+
+    const stat = lib.h("div", { style: { fontSize: "12px", color: "#606266", margin: "2px 0 10px", lineHeight: "1.8" } },
+      "已记录 " + list.length + " 题" + (list.length ? "（" + typeText + "）" : "")
+    );
+
+    const preview = lib.h("div", { style: { maxHeight: "190px", overflow: "auto", border: "1px solid #ebeef5", borderRadius: "4px", padding: "6px 8px", fontSize: "12px", lineHeight: "1.7", color: "#606266", marginTop: "10px" } });
+    const recent = list.slice(-6).reverse();
+    if (!recent.length) {
+      preview.textContent = "还没有记录。开启后去答题，这里会显示最近几道题。";
+    } else {
+      for (const r of recent) {
+        preview.appendChild(lib.h("div", { style: { padding: "3px 0", borderBottom: "1px dashed #f0f0f0" } }, [
+          lib.h("span", { style: { color: "#909399", marginRight: "6px" } }, "[" + (r.typeName || r.type) + "]"),
+          lib.h("span", String(r.title || "").replace(/\s+/g, " ").slice(0, 42)),
+          lib.h("b", { style: { color: "#409eff", marginLeft: "6px" } }, String(r.answerText || r.answer || "").slice(0, 24))
+        ]));
+      }
+    }
+
+    const modal = lib.$modal.prompt({
+      width: 600,
+      maskCloseable: false,
+      title: "试题记录",
+      content: lib.h("div", [
+        lib.$ui.notes([
+          "答题时把<b>题干、选项、最终答案</b>记在本机浏览器里，最多保留 " + QUESTION_RECORD_LIMIT + " 题，同一道题重复出现只更新答案与时间。",
+          "开启后按你的设置自动导出 JSON；也可以随时手动导出。换浏览器、清缓存会丢，重要数据记得先导出。",
+          "「导出评测题库」的 answer 列是 <b>AI 的作答</b>，不是标准答案；拿去跑 ensemble-bench 前建议先人工核对。"
+        ]),
+        stat,
+        lib.h("div", { style: { display: "flex", alignItems: "center", marginBottom: "6px", fontSize: "13px" } }, [enabledBox, "开启试题记录"]),
+        lib.h("div", { style: { display: "flex", alignItems: "center", marginBottom: "6px", fontSize: "13px" } }, [autoBox, "一批题答完后自动导出 JSON"]),
+        lib.h("div", { style: { display: "flex", alignItems: "center", marginBottom: "6px", fontSize: "13px" } }, [reasonBox, "同时记录 AI 的作答理由"]),
+        preview
+      ]),
+      footer: lib.h("div", { style: { width: "100%", display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" } }, [
+        lib.h("button", "导出 JSON", (btn) => {
+          btn.className = "modal-confirm-button";
+          btn.style.padding = "4px 12px";
+          btn.style.fontSize = "13px";
+          btn.onclick = () => {
+            if (!QuestionRecorder.count()) {
+              lib.$message.warn({ content: "还没有记录，先开启记录并去答几道题。" });
+              return;
+            }
+            const data = QuestionRecorder.download();
+            lib.$message.success({ content: "已导出 " + data.count + " 题。" });
+          };
+        }),
+        lib.h("button", "导出评测题库", (btn) => {
+          btn.className = "modal-cancel-button";
+          btn.style.padding = "4px 12px";
+          btn.style.fontSize = "13px";
+          btn.onclick = () => {
+            if (!QuestionRecorder.count()) {
+              lib.$message.warn({ content: "还没有记录，先开启记录并去答几道题。" });
+              return;
+            }
+            const n = QuestionRecorder.downloadJsonl();
+            lib.$message.success({ content: "已导出 " + n + " 题（JSONL），可直接喂给 ensemble-bench。" });
+          };
+        }),
+        lib.h("button", "清空记录", (btn) => {
+          btn.className = "modal-cancel-button";
+          btn.style.padding = "4px 12px";
+          btn.style.fontSize = "13px";
+          btn.style.color = "#f56c6c";
+          btn.onclick = () => {
+            if (!QuestionRecorder.count()) {
+              return;
+            }
+            lib.$modal.alert({
+              title: "确认清空",
+              content: "清空后无法恢复，建议先导出。确定清空这 " + QuestionRecorder.count() + " 条记录吗？",
+              confirmButton: "确定清空",
+              onConfirm: () => {
+                QuestionRecorder.clear();
+                modal == null ? void 0 : modal.remove();
+                onChange == null ? void 0 : onChange();
+                lib.$message.success({ content: "已清空试题记录。" });
+              }
+            });
+          };
+        }),
+        lib.h("div", { style: { flex: "1" } }),
+        lib.h("button", "关闭", (btn) => {
+          btn.className = "modal-cancel-button";
+          btn.style.padding = "4px 12px";
+          btn.style.fontSize = "13px";
+          btn.onclick = () => modal == null ? void 0 : modal.remove();
+        })
+      ])
+    });
+    return modal;
+  }
+
   /**
    * 本版本只使用 AI 答题。
    * answererWrappers 参数仅为兼容各调用点签名而保留，题库逻辑已彻底移除：
@@ -5816,9 +6277,15 @@ var __publicField = (obj, key, value) => {
       );
       throw new Error("还没有配置「AI 答题」，无法搜题。请打开 通用-全局设置，在「AI 答题（大模型答题）」里填写接口地址、密钥和模型。");
     }
+    const recordStartedAt = Date.now();
     const info = await searchAnswerByAI(aiAnswererConfig, env);
     if (!info.results || info.results.length === 0) {
       throw new Error(info.error || "AI 没有返回可用答案");
+    }
+    try {
+      QuestionRecorder.capture(env, info, aiAnswererConfig, Date.now() - recordStartedAt);
+    } catch (e) {
+      logAi("[试题记录] 记录失败：" + (e == null ? void 0 : e.message), "warn");
     }
     return [info];
   }
@@ -5940,6 +6407,7 @@ var __publicField = (obj, key, value) => {
       var _a, _b, _c, _d, _e, _f, _g, _h;
       this.emit("start");
       this.isRunning = true;
+      QuestionRecorder.beginBatch();
       this.once("close", () => {
         this.isClose = true;
         this.stopRootObserver();
@@ -6164,6 +6632,7 @@ var __publicField = (obj, key, value) => {
       };
       await Promise.all([resolverThread(), requestThreadHandler()]);
       this.isRunning = false;
+      QuestionRecorder.endBatch();
       return results;
     }
     uploadHandler(options) {
@@ -6197,6 +6666,7 @@ var __publicField = (obj, key, value) => {
       var _a, _b, _c, _d, _e, _f, _g, _h;
       this.emit("start");
       this.isRunning = true;
+      QuestionRecorder.beginBatch();
       this.once("close", () => {
         this.isClose = true;
       });
@@ -6260,6 +6730,7 @@ var __publicField = (obj, key, value) => {
         }
         await lib.$.sleep(this.opts.period);
       }
+      QuestionRecorder.endBatch();
     }
   }
   async function waitForContinuate(isStopping) {
@@ -11904,139 +12375,6 @@ ${content}</tr>
           }
         }
       }),
-      update: new lib.Script({
-        name: "📥 更新模块",
-        matches: [["所有页面", /.*/]],
-        namespace: "background.update",
-        configs: {
-          notes: {
-            defaultValue: "脚本自动更新模块，如果有新的版本会自动通知。"
-          },
-          autoNotify: {
-            defaultValue: true,
-            label: "开启更新通知",
-            attrs: { type: "checkbox", title: "当有最新的版本时自动弹窗通知，默认开启" }
-          },
-          notToday: {
-            defaultValue: -1
-          },
-          ignoreVersions: {
-            defaultValue: []
-          }
-        },
-        methods() {
-          return {
-            getLastVersion: async () => {
-              return await request("https://cdn.ocsjs.com/ocs-version.json?t=" + Date.now(), {
-                method: "get",
-                type: "GM_xmlhttpRequest"
-              });
-            },
-            showChangelog: async () => {
-              const changelog = lib.h("div", {
-                className: "markdown card",
-                innerHTML: "加载中...",
-                style: { maxWidth: "600px" }
-              });
-              lib.$modal.simple({
-                width: 600,
-                content: lib.h("div", [
-                  lib.h("div", { className: "notes card" }, [
-                    lib.$ui.notes(["此页面实时更新，遇到问题可以查看最新版本是否修复。"])
-                  ]),
-                  changelog
-                ])
-              });
-              const md = await request("https://cdn.ocsjs.com/articles/ocs/changelog.md?t=" + Date.now(), {
-                type: "GM_xmlhttpRequest",
-                responseType: "text",
-                method: "get"
-              });
-              changelog.innerHTML = markdown(md);
-            }
-          };
-        },
-        async onrender({ panel }) {
-          var _a;
-          const version = await this.methods.getLastVersion();
-          const infos = lib.$gm.getInfos();
-          if (!infos) {
-            return;
-          }
-          const changeLog = lib.h("button", { className: "base-style-button-secondary" }, "📄查看更新日志");
-          changeLog.onclick = () => this.methods.showChangelog();
-          const updatePage = ((_a = this.startConfig) == null ? void 0 : _a.updatePage) || "";
-          panel.body.replaceChildren(
-            lib.h("div", { className: "card" }, [
-              lib.h("hr"),
-              lib.h("div", ["最新版本：" + version["last-version"] + " - ", changeLog]),
-              lib.h("hr"),
-              lib.h("div", "当前版本：" + infos.script.version),
-              lib.h("div", "脚本管理器：" + infos.scriptHandler),
-              lib.h("div", ["脚本更新链接：", lib.h("a", { target: "_blank", href: updatePage }, [updatePage || "无"])])
-            ])
-          );
-          console.log("versions", {
-            notToday: this.cfg.notToday,
-            ignoreVersions: this.cfg.ignoreVersions,
-            version
-          });
-        },
-        oncomplete() {
-          if (this.cfg.autoNotify && lib.$.isInTopWindow()) {
-            if (this.cfg.notToday === -1 || this.cfg.notToday !== new Date().getDate()) {
-              const infos = lib.$gm.getInfos();
-              if (infos) {
-                if (!!valid_1(infos.script.version) === false) {
-                  lib.$message.error(`当前版本号 (${infos.script.version}) 不符合semver版本书写规范，请重新修改版本。`);
-                  return;
-                }
-                setTimeout(async () => {
-                  var _a;
-                  const version = await this.methods.getLastVersion();
-                  const last = version["last-version"];
-                  if (this.cfg.ignoreVersions.includes(last) === false && gt_1(last, infos.script.version)) {
-                    const updatePage = ((_a = this.startConfig) == null ? void 0 : _a.updatePage) || "";
-                    const modal2 = lib.$modal.confirm({
-                      maskCloseable: false,
-                      width: 600,
-                      content: lib.$ui.notes([`检测到新版本发布 ${last} ：`, [...version.notes || []]]),
-                      footer: lib.h("div", [
-                        lib.h("button", { className: "base-style-button-secondary", innerText: "跳过此版本" }, (btn) => {
-                          btn.onclick = () => {
-                            this.cfg.ignoreVersions = [...this.cfg.ignoreVersions, last];
-                            modal2 == null ? void 0 : modal2.remove();
-                          };
-                        }),
-                        lib.h("button", { className: "base-style-button-secondary", innerText: "今日不再提示" }, (btn) => {
-                          btn.onclick = () => {
-                            this.cfg.notToday = new Date().getDate();
-                            modal2 == null ? void 0 : modal2.remove();
-                          };
-                        }),
-                        lib.h(
-                          "button",
-                          { className: "base-style-button", style: { marginLeft: "4px" }, innerText: "前往更新" },
-                          (btn) => {
-                            btn.onclick = () => {
-                              if (updatePage) {
-                                window.open(updatePage, "_blank");
-                                modal2 == null ? void 0 : modal2.remove();
-                              } else {
-                                lib.$message.error({ content: "无法前往更新页面，更新链接为空" });
-                              }
-                            };
-                          }
-                        )
-                      ])
-                    });
-                  }
-                }, 5 * 1e3);
-              }
-            }
-          }
-        }
-      }),
       dev: new lib.Script({
         name: "🛠️ 开发者调试",
         namespace: "background.dev",
@@ -14314,6 +14652,27 @@ ${content}</tr>
           aiAnswerer: {
             defaultValue: createDefaultAiAnswererConfig()
           },
+          questionRecordButton: {
+            label: "试题记录（导出 JSON）",
+            defaultValue: "点击查看",
+            attrs: {
+              type: "button",
+              title: "答题时记录题干、选项与最终答案，答完自动导出 JSON；也可以导成 JSONL 当评测题库"
+            },
+            onload() {
+              const el = this;
+              const update = () => {
+                const count = QuestionRecorder.count();
+                el.value = count ? "已记录 " + count + " 题（点击管理）" : "暂无记录（点击开启）";
+              };
+              update();
+              el.onclick = () => openQuestionRecordModal(update);
+              if (el.__questionRecordListener) {
+                CommonProject.scripts.settings.offConfigChange(el.__questionRecordListener);
+              }
+              el.__questionRecordListener = CommonProject.scripts.settings.onConfigChange("aiAnswerer", () => update());
+            }
+          },
           answererWrappersButton: {
             label: "题库配置（已移除）",
             defaultValue: "本版本只使用 AI 答题",
@@ -15066,8 +15425,6 @@ ${content}</tr>
     gotoHome.onclick = () => window.open("https://docs.ocsjs.com", "_blank");
     const contactUs = lib.h("button", { className: "base-style-button-secondary" }, "🗨️交流群");
     contactUs.onclick = () => window.open("https://docs.ocsjs.com/docs/about#交流方式", "_blank");
-    const changeLog = lib.h("button", { className: "base-style-button-secondary" }, "📄更新日志");
-    changeLog.onclick = () => BackgroundProject.scripts.update.methods.showChangelog();
     const closeGuide = lib.h("button", { className: "base-style-button-secondary" }, "📄如何关闭脚本？");
     closeGuide.onclick = () => window.open("https://docs.ocsjs.com/docs/script#%E5%85%B3%E9%97%AD%E8%84%9A%E6%9C%AC%E6%95%99%E7%A8%8B", "_blank");
     return lib.h("div", { className: "user-guide" }, [
@@ -15092,7 +15449,6 @@ ${content}</tr>
         lib.h("div", { style: { marginBottom: "8px", fontWeight: "bold" } }, "🌐快捷访问："),
         gotoHome,
         contactUs,
-        changeLog,
         closeGuide
       ])
     ]);

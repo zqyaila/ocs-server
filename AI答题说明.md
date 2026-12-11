@@ -58,7 +58,67 @@
 
 勾选 **「多轮复核」** 后，同一道题会用 2~5 个不同视角各问一遍（直答 / 排除法 / 教材口径 / 反向假设 / 拆条件），按最终提交值投票；票不齐时再让模型当阅卷老师复核一遍（不给它看票数，避免从众）。全票一致则直接采纳，不复核。
 
-三档预设：快速（2 轮）、均衡（3 轮 + 复核，默认）、严格（5 轮 + 复核 + 证伪）。详细原理、代价、以及怎么用自带脚本量化提升，见 [多轮复核说明.md](./多轮复核说明.md)。
+三档预设：快速（2 轮）、均衡（3 轮 + 复核，**默认开启**）、严格（5 轮 + 复核 + 证伪）。详细原理、代价、以及怎么用自带脚本量化提升，见 [多轮复核说明.md](./多轮复核说明.md)。
+
+## 三之三、试题记录（导出 JSON）
+
+勾选 **「试题记录」** 后，每答一道题就把题干、选项、最终答卷存进本机 `localStorage`（键名 `ocs_question_records_v1`），最多保留 3000 题。同一道题重复出现只更新答案和时间，不会刷出一堆重复条目。
+
+入口有三个：
+
+- AI 答题弹窗里的「试题记录（导出错题本）」区块（开关 + 两个勾选项）
+- 通用 → ⚙️ 全局设置 → **试题记录（导出 JSON）** 按钮（查看条数、导出、清空）
+- 默认**关闭**，开了才记录
+
+一批题答完（`worker.doWork` 结束）后，若勾了「答完自动导出 JSON」，会延迟 2.5 秒合并导出一次，文件名 `试题记录-站点-时间.json`。同一套卷子连续调用多次 `doWork` 也只会落一份，不会弹一堆下载。
+
+导出内容：
+
+```json
+{
+  "app": "OCS 网课助手",
+  "version": "5.4.3",
+  "exportedAt": "2026-12-11T06:30:00.000Z",
+  "site": "mooc1.chaoxing.com",
+  "page": "章节测试",
+  "count": 1,
+  "byType": { "单选题": 1 },
+  "records": [
+    {
+      "id": "q1a2b3c",
+      "time": "2026-12-11T06:29:41.000Z",
+      "firstSeen": "2026-12-11T06:28:02.000Z",
+      "times": 1,
+      "type": "single",
+      "typeName": "单选题",
+      "title": "HTTP 默认端口是",
+      "options": "A. 21\nB. 25\nC. 80\nD. 443",
+      "answer": "C",
+      "answerText": "C. 80",
+      "source": "AI 答题 · deepseek-chat",
+      "model": "deepseek-chat",
+      "mode": "single",
+      "rounds": 1,
+      "agreement": null,
+      "verified": false,
+      "requests": 1,
+      "reason": "标准端口 80",
+      "costMs": 4210,
+      "imageCount": 0,
+      "url": "https://mooc1.chaoxing.com/exam",
+      "site": "mooc1.chaoxing.com",
+      "pageTitle": "章节测试"
+    }
+  ]
+}
+```
+
+几点要说明：
+
+- `answer` 是**最终要填进页面的值**（字母 / 多选字母串 / 填空的 `#` 分隔串），跟页面实际作答一致；`answerText` 是给人看的「C. 80」。
+- `mode` 为 `ensemble` 时会额外带 `rounds` / `votes` / `agreement` / `verified`，可以据此区分哪些题是多轮改判过的。
+- 「导出评测题库」按钮会额外产出一份 **JSONL**（每行 `{"type","title","options","answer"}`），可直接喂给 `scripts/ensemble-bench.js`。注意里面的 `answer` 是 **AI 的作答**、不是标准答案，跑评测前先人工核对。
+- 记录只在当前浏览器当前域名下有效，换浏览器、清缓存会丢，重要数据先导出。
 
 ## 四、代码结构（相对于原版新增/修改）
 
@@ -72,13 +132,15 @@
 - `parseAiAnswererContent()` / `formatAiAnswererAnswer()`：解析与题型适配
 - `searchAnswerByAI()`：产出一个与题库同构的 searchInfo
 - `openAiAnswererModal()` / `renderAiAnswererButtonState()`：配置弹窗与面板按钮状态
+- `QuestionRecorder` / `openQuestionRecordModal()`：试题记录（localStorage 持久化、去重、自动导出 JSON / JSONL）
 
 对原代码的改动点（共 8 处）：
 
 1. `defaultAnswerWrapperHandler`：允许「无题库但启用 AI」，并并行发起 AI 请求、把结果 unshift 到最前；
 2. `workPreCheckMessage`、超星 iframe 工作流、在线搜题、学习页、章节测试、工作入口等 **6 处「未配置题库」判断** 改为 `hasAnswererSource(...)`；
 3. 图片题优化提示：AI 支持图片时不再提示「题库不支持图片」；
-4. `全局设置` 新增 `aiAnswererButton` / `aiAnswerer` 两个配置项（后者无 label，不渲染，仅存数据）。
+4. `全局设置` 新增 `aiAnswererButton` / `aiAnswerer` / `questionRecordButton` 三个配置项（`aiAnswerer` 无 label，不渲染，仅存数据）；
+5. `OCSWorker` / `CustomOCSWorker` 的 `doWork` 首尾挂 `beginBatch` / `endBatch`，用于批次结束时自动导出记录。
 
 ## 五、注意事项
 
