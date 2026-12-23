@@ -84,14 +84,16 @@ const DEFAULTS = {
     extraPrompt: '',
     // 多轮复核：同一道题换角度多问几次再投票，分歧时让模型自己复核一遍
     ensemble: {
-      enabled: false,
+      enabled: true,
       preset: 'balanced',
       rounds: 3,
       verify: true,
       falsify: false,
       budgetSeconds: 60,
       imageRounds: 1,
-      lowConfidence: 'best'
+      lowConfidence: 'best',
+      // 迁移标记：老版本默认关闭，升级后打开一次；之后用户手动关掉会被记住
+      defaultOn: true
     }
   },
   // 多账号：注册、邀请码、每个账号能建几个挂机号
@@ -199,6 +201,15 @@ class Config {
       // 旧版本默认「单任务最长 360 分钟」，现改为不限。只在配置文件里还是这个旧默认值时迁移
       if (raw.ocs && Number(raw.ocs.maxDurationMinutes) === 360) {
         merged.ocs.maxDurationMinutes = 0;
+        dirty = true;
+      }
+      // 多轮复核改为默认开启：老配置没有 defaultOn 标记时，把沿用旧默认（false）的
+      // 打开一次，并写入标记；之后用户手动关掉不再被覆盖
+      if (merged.ai && merged.ai.ensemble && !(raw && raw.ai && raw.ai.ensemble && raw.ai.ensemble.defaultOn)) {
+        if (raw && raw.ai && raw.ai.ensemble && raw.ai.ensemble.enabled === false) {
+          merged.ai.ensemble.enabled = true;
+        }
+        merged.ai.ensemble.defaultOn = true;
         dirty = true;
       }
       // 新增的默认项（例如省资源、加密文字识别方式）写回配置文件，

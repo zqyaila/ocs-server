@@ -27,6 +27,8 @@ class GmBridge {
     // 加密字形识别（页面里画好编号网格图 → 这里转给视觉模型）
     this.onOcr = null;
     this._ocrCount = 0;
+    // 页面脚本写了某个 GM 键时的回调（例如悬浮窗里改了「多轮复核」）
+    this.onSet = null;
     // 摄像头接管：页面调 getUserMedia 时由 server 侧的 CameraHub 处理
     this.onCamera = null;
   }
@@ -235,6 +237,11 @@ class GmBridge {
         const key = payload.key;
         const oldValue = this.store[key];
         this.store[key] = payload.value;
+        if (typeof this.onSet === 'function') {
+          try {
+            this.onSet(key, payload.value, oldValue);
+          } catch (e) {}
+        }
         const origin = source && source.frame;
         if (typeof key === 'string' && key.startsWith('_tab_change_')) {
           // 标签页间同步用的临时键：只广播，不落盘，超出上限就丢最旧的

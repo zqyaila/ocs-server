@@ -9,7 +9,7 @@ const { TaskRunner } = require('./task');
 const { recognizeGlyphs } = require('./ai-vision');
 const { Metrics } = require('./metrics');
 const { CameraHub } = require('./camera');
-const { resolveAi, summarize: summarizeAi, sanitize: sanitizeUserAi } = require('./user-ai');
+const { resolveAi, summarize: summarizeAi, sanitize: sanitizeUserAi, sanitizeEnsemble } = require('./user-ai');
 const { forceGc, clearProfileCaches, clearPageCaches } = require('./cleanup');
 const { exportBackup, importBackup, MAX_IMPORT_BYTES } = require('./backup');
 const { Accounts } = require('./accounts');
@@ -155,6 +155,29 @@ function runtimeFor(user) {
   // 页面里点 target=_blank / window.open 会新开一个标签页，
   // 交给 runner 接管，否则截图和点击永远停在旧标签上（看着就是"没跳转"）
   host.onPage = (page) => runner.adoptPage(page).catch(() => {});
+
+  // 悬浮窗里改了「多轮复核」：脚本直接写 GM 存储，这里接住并回写全局配置。
+  // 不回写的话，下一次页面导航 / iframe 重灌配置会把面板里的改动盖回去 ——
+  // 表现就是「明明勾了多轮复核，答题时还是单轮」。
+  bridge.onSet = (key, value) => {
+    if (key !== 'common.settings.aiAnswerer') return;
+    const ens = value && value.ensemble;
+    if (!ens || typeof ens !== 'object') return;
+    const next = sanitizeEnsemble(ens);
+    if (!next) return;
+    const cur = (config.data.ai && config.data.ai.ensemble) || {};
+    const changed = Object.keys(next).some((k) => cur[k] !== next[k]);
+    if (!changed) return;
+    config.update({ ai: { ensemble: next } });
+    logger.info('[配置] 多轮复核已从页面同步到全局：' + JSON.stringify(next));
+    for (const [id, other] of runtimes) {
+      if (id === user.id) continue;
+      other.host.syncConfigToStore();
+      for (const p of other.host.pages()) {
+        other.runner.applyConfigWithRetry(p, 8000).catch(() => {});
+      }
+    }
+  };
 
   runner.on('log', (entry) => {
     logs.push(entry);
@@ -1238,8 +1261,9 @@ const server = http.createServer(async (req, res) => {
         status: 'idle',
         pin: !!body.pin,
         owner: req.account.id,
-        // isolated：这个号不继承管理员的全局接口/Key，只认账户自己的那份
-        ai: { custom: true, enabled: false, isolated: !isAdmin(req) }
+        // 管理员新建的默认「跟随全局」；普通用户的号不继承管理员的全局接口/Key，
+        // 只能认自己账户里配的那份（没配就是未启用）
+        ai: isAdmin(req) ? { custom: false } : { custom: true, enabled: false, isolated: true }
       };
       // 账户配过 AI，就把那份带过来；没配就是「未启用」，不会偷偷用管理员的 Key
       if (req.account.ai && req.account.ai.custom) {

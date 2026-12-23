@@ -24,8 +24,7 @@ const OVERRIDABLE = [
   'requestType',
   'retry',
   'systemPrompt',
-  'extraPrompt',
-  'ensemble'
+  'extraPrompt'
 ];
 
 // 这几个字段填空等于「没填」，应该回落到全局；其余字段（含布尔 false）照原样覆盖
@@ -46,11 +45,6 @@ function overlay(base, own) {
   for (const key of OVERRIDABLE) {
     const v = own[key];
     if (v === undefined || v === null) continue;
-    // 多轮复核是一小组参数，按字段合并：用户只改了轮数，不该把「复核」丢掉
-    if (key === 'ensemble' && typeof v === 'object' && !Array.isArray(v)) {
-      out[key] = Object.assign({}, out[key] || {}, v);
-      continue;
-    }
     if (typeof v === 'string') {
       const s = v.trim();
       if (!s && BLANK_FALLBACK.has(key)) continue;
@@ -137,6 +131,8 @@ function sanitize(patch, prev) {
   const p = patch && typeof patch === 'object' ? patch : {};
   const old = prev && typeof prev === 'object' ? prev : {};
   const out = { custom: p.custom !== false };
+  // 隔离标记不能被一次表单保存抹掉：丢掉后普通账号可能回落去用管理员的 Key
+  if (old.isolated) out.isolated = true;
 
   if (p.enabled !== undefined) out.enabled = !!p.enabled;
   if (p.provider !== undefined) out.provider = String(p.provider || '').trim();
@@ -145,9 +141,6 @@ function sanitize(patch, prev) {
   if (p.temperature !== undefined) out.temperature = Number(p.temperature);
   if (p.maxTokens !== undefined) out.maxTokens = Math.max(128, Number(p.maxTokens) || 1024);
   if (p.supportImages !== undefined) out.supportImages = !!p.supportImages;
-
-  const ens = sanitizeEnsemble(p.ensemble);
-  if (ens) out.ensemble = ens;
 
   const key = p.apiKey === undefined ? undefined : String(p.apiKey || '').trim();
   if (key) out.apiKey = key;
@@ -159,4 +152,4 @@ function sanitize(patch, prev) {
   return out;
 }
 
-module.exports = { resolveAi, summarize, sanitize, isCustom, OVERRIDABLE };
+module.exports = { resolveAi, summarize, sanitize, isCustom, OVERRIDABLE, sanitizeEnsemble };
